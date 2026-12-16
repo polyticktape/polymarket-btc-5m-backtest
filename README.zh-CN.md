@@ -110,7 +110,7 @@ python backtest.py run --from 2026-09-14 --to 2026-10-13 \
 
 | 数据 | 从哪里来 | 价格 |
 |---|---|---|
-| Chainlink BTC/USD **价格**和 **TWAP60**，2026-08-14 起每秒一条 | [Poly Tick Tape](https://polyticktape.com/zh/pricing/?ref=bt) | 单月历史 ¥22.99 / $2.99；订阅滚动 60 天 ¥45.99 / $5.99 每月 |
+| Chainlink BTC/USD **价格**和 **TWAP60**，2026-08-14 起每秒一条 | [Poly Tick Tape](https://polyticktape.com/zh/pricing/?ref=bt) | 单期 ¥27.99 / $3.99（满 3 期 7 折）；订阅 ¥48.99 / $6.99 每月（开通前 30 天 + 每日新增） |
 | 两条流的免费 1 小时样本 | 本仓库 `sample/` | 免费（CC BY-NC 4.0） |
 | Polymarket 盘口概率与结算结果 | Polymarket 公开的 Gamma 与 Data API，程序自动抓取 | 免费，无需 Key |
 

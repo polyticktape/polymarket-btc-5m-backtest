@@ -121,7 +121,7 @@ No trade     noChainlink 129, noOdds 32, time 20, odds 4621, move 37
 
 | What | Where | Cost |
 |---|---|---|
-| Chainlink BTC/USD **price** and **TWAP60**, every second since 2026-08-14 | [Poly Tick Tape](https://polyticktape.com/pricing/?ref=bt) | $2.99 per month of history, or $5.99/month for a rolling 60 days |
+| Chainlink BTC/USD **price** and **TWAP60**, every second since 2026-08-14 | [Poly Tick Tape](https://polyticktape.com/pricing/?ref=bt) | $3.99 per monthly period (30% off for 3+ periods), or $6.99/month subscription (30 days before start + every new day) |
 | One free hour of both streams | `sample/` in this repo | free (CC BY-NC 4.0) |
 | Polymarket odds and resolutions | Polymarket's public Gamma and Data APIs, fetched for you | free, no key |
 
