@@ -6,7 +6,7 @@ A small, honest backtester for Polymarket's **Bitcoin Up or Down 5-minute** mark
 
 ![Backtest of a late-favorite strategy over 18,144 rounds, 2026-08-14 to 2026-10-15](docs/screenshot-en.png)
 
-*The default strategy over 63 days (18,144 rounds): buy the favorite at 0.80–0.95 when BTC is at least $20 past the price to beat, 180–285 s into the round. It wins 88% of the time and still loses 3% after fees and one tick of slippage. Finding that out cheaply is what this tool is for.*
+*The default strategy over 63 days (18,144 rounds, 2026-08-14 to 2026-10-15, at the 0.07 taker fee rate of that period): buy the favorite at 0.80–0.95 when BTC is at least $20 past the price to beat, 180–285 s into the round. It wins 88% of the time and still loses 3% after fees and one tick of slippage. Finding that out cheaply is what this tool is for.*
 
 ```bash
 git clone https://github.com/polyticktape/polymarket-btc-5m-backtest
@@ -23,12 +23,12 @@ Python 3.9 or newer. Nothing to `pip install`.
 - **A lot of rounds.** 288 a day, about 8,600 a month. A strategy that trades once in ten rounds still gets 800+ trades a month to judge it by, where a daily market would give you 30.
 - **Settlement you can recompute.** Since 2026-08-14 a round resolves **Up** when Chainlink's 60-second TWAP at the end second is ≥ the TWAP at the start second. That's a number, not a judgment call. This repo recomputes it for every round, and it matched Polymarket's resolution on **16,599 of 16,599** rounds where both boundary seconds were present.
 - **Real liquidity.** Polymarket reports a median of about **$42,500 traded per round**, with around **1,400 taker trades** inside each 5-minute window (2026-08-14 to 10-15).
-- **Binary, bounded payoffs.** A share costs p and pays $1 or $0. The taker fee is a known formula (`shares × 0.07 × p × (1−p)`), so P&L is exact and the most you can lose per trade is your stake.
+- **Binary, bounded payoffs.** A share costs p and pays $1 or $0. The taker fee is a known formula (`shares × rate × p × (1−p)`, with a rate of 0.05 since 2026-11-20 23:59 UTC and 0.07 before), so P&L is exact and the most you can lose per trade is your stake.
 - **Open 24/7, with a clean start.** No sessions, no expiry roll. Every round starts on a Unix second divisible by 300, so rounds line up with the data by construction.
 
 ## Strategy directions
 
-Each of these is a setting of the three conditions. The results are on the same 63 days, with $10 per trade, one tick of slippage and taker fees:
+Each of these is a setting of the three conditions. The results are on the same 63 days (**2026-08-14 to 2026-10-15**), with $10 per trade, one tick of slippage and the taker fee rate of that period, **0.07**. Rounds since 2026-11-20 23:59 UTC pay 0.05, so these rows don't describe today's costs:
 
 | Direction | Odds (side, price) | BTC move | Window time | Trades | Win rate | Avg price paid | ROI |
 |---|---|---|---|---:|---:|---:|---:|
@@ -46,10 +46,10 @@ Directions this repo deliberately leaves out: **market making** (resting quotes,
 
 ## Is it feasible?
 
-The short answer is that the market is well priced and the costs are real.
+The short answer is that the market is well priced and the costs are real. The numbers here are from the same 63 days at the 0.07 rate.
 
 - **The odds are calibrated.** Across the rows above the win rate sits close to the price paid. Favorites win about as often as their price says, sometimes a point more. That point is the whole edge.
-- **Costs are about the same size as that edge.** At a price of 0.90 the taker fee is 0.63¢ a share and one tick of slippage is 1¢. The late-favorite row loses 3.07%. Zero slippage cuts that to 2.04%, and fees alone cost $509 of the $2,293 loss.
+- **Costs are about the same size as that edge.** At a price of 0.90 the taker fee was 0.63¢ a share (0.45¢ at today's 0.05 rate) and one tick of slippage is 1¢. The late-favorite row loses 3.07%. Zero slippage cuts that to 2.04%, and fees alone cost $509 of the $2,293 loss. At 0.05 the same trades would pay two sevenths less in fees, which is still not enough to turn that loss into a profit.
 - **Small positive rows aren't proof.** "Last seconds" is up $15.54 on 137 trades, and one losing trade at 0.97 costs $10. It's also exactly where execution assumptions matter most: in the last seconds a print's timestamp can lag the real match by a few seconds, and the book moves faster than you can.
 - **Underdogs are the expensive side.** Cheap shares lose to the fee curve and to the longshot bias.
 
@@ -72,7 +72,7 @@ So what makes a strategy work is usually not a clever filter. It's **execution**
 Every run goes through the same three steps, in this order:
 
 1. **Chainlink data.** The files for every day in your range must be in `./data`. If any are missing the run stops and asks you to get them: in the UI as a dialog that lists the missing files, with a key box to download them, and in the terminal as a message.
-2. **Polymarket odds.** Only after step 1 succeeds. Rounds already in `cache/` are skipped. The first fetch of a day takes about 2–3 minutes. After that, re-runs are instant.
+2. **Polymarket odds.** Only after step 1 succeeds. Rounds already in `cache/` are skipped. The first fetch of a day takes about 1–2 minutes. After that, re-runs are instant.
 3. **Backtest.** Change a condition and press Run again. Data stays in memory.
 
 ### Run it
@@ -98,6 +98,8 @@ Settlement   TWAP60 matches Polymarket on 8385/8385 rounds
 No trade     noChainlink 129, noOdds 32, time 20, odds 4621, move 37
 ```
 
+That range is before the fee change, so its fees are at 0.07.
+
 | Option | Meaning | Default |
 |---|---|---|
 | `--side` | `favorite` or `underdog` | favorite |
@@ -114,6 +116,7 @@ No trade     noChainlink 129, noOdds 32, time 20, odds 4621, move 37
 - **Odds** come from **taker BUY prints**. A taker buying Up at 0.83 in second 212 means you could have bought Up at 0.83 then. Each second and side keeps its highest print, the conservative end. The engine never infers one side's price from the other's.
 - **BTC is what you could have seen.** The move uses the newest Chainlink row whose `recv_ms` had arrived by that second, usually 1.5–3 s old. A signal never uses a value from the future, and the price to beat only counts once it has arrived.
 - **Fill** = print + slippage ticks (0.01, or 0.001 below 0.04 and above 0.96). Fills at 0.99 or higher are skipped. One trade per round, held to settlement.
+- **Fees** follow the round's start time: 0.05 for rounds starting at or after 2026-11-20 23:59 UTC ([Polymarket's changelog](https://docs.polymarket.com/changelog/predictions), [current rates](https://docs.polymarket.com/trading/fees)), 0.07 for earlier ones. The 0.07 was checked against the fees charged on-chain on sampled trades from 2026-05-15 to 2026-11-20. Gamma's `feeSchedule` shows 0.01 for those past rounds, which isn't what was charged.
 - **Settlement.** P&L uses Polymarket's resolution, which is what you'd actually be paid. TWAP60 is recomputed with exact decimals as a check.
 - **Not modeled:** order-book depth, queue position, and the few seconds between a match and its print timestamp. Treat results as an upper bound on what live trading gets.
 
@@ -155,7 +158,7 @@ Not reliably. Even Chainlink's plain BTC/USD price gives the opposite result to 
 Trades and resolutions are, through Polymarket's public APIs, and this repo fetches them for you. The per-second Chainlink TWAP60 the markets settle on isn't kept anywhere public, which is why it's sold separately.
 
 **Why does the first run take a while?**
-Polymarket's Data API returns each round's trades in pages, so a day is about 600 requests. Those are cached in `cache/`, and every later run reads them from disk.
+Polymarket's Data API returns each round's trades in pages, so a day is about 500 requests. Those are cached in `cache/`, and every later run reads them from disk.
 
 **Windows / Linux?**
 Yes. It's plain Python and the standard library.

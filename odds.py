@@ -1,7 +1,7 @@
 """Step 2: the market's odds for each round, from Polymarket's free public APIs.
 
   Gamma API  /markets?slug=btc-updown-5m-<start>   condition id, resolved outcome, fee flag
-  Data API   /trades?market=<condition id>          every taker trade, to the second
+  Data API   /v2/trades?condition=<condition id>    every taker trade, to the second
 
 Only taker BUY trades are kept: a taker buying Up at 0.83 is a price you could have
 bought Up at in that second. For each second and side the highest such price is kept,
@@ -15,6 +15,7 @@ import json
 import os
 import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -22,12 +23,41 @@ GAMMA = "gamma-api.polymarket.com"
 DATA = "data-api.polymarket.com"
 ROUND = 300
 PAGE = 1000
-MAX_OFFSET = 10000  # the Data API's public offset limit
+MIN_GAP = 0.04  # seconds between Data API requests: 250 per 10 s, under /v2/trades' limit of 300
 UA = "polymarket-btc-5m-backtest/1.0"
 UP, DOWN = 0, 1
+SIDES = {"Up": UP, "Down": DOWN}
 CACHE_VERSION = 1
 
 _local = threading.local()
+
+
+class Pacer:
+    """Spaces out calls from all threads so they start at least `gap` seconds apart."""
+
+    def __init__(self, gap):
+        self.gap = gap
+        self.lock = threading.Lock()
+        self.next = 0.0
+
+    def wait(self):
+        with self.lock:
+            now = time.monotonic()
+            at = max(now, self.next)
+            self.next = at + self.gap
+        if at > now:
+            time.sleep(at - now)
+
+
+_pacers = {DATA: Pacer(MIN_GAP)}
+
+
+def _retry_delay(header, attempt):
+    """Seconds to wait before retrying: the server's Retry-After if it sent one, else a growing pause."""
+    try:
+        return min(60.0, max(0.5, float(header)))
+    except (TypeError, ValueError):
+        return min(8, 0.5 * 2 ** attempt)
 
 
 def _get(host, path, tries=5):
@@ -39,12 +69,14 @@ def _get(host, path, tries=5):
         conn = conns.get(host)
         if conn is None:
             conn = conns[host] = http.client.HTTPSConnection(host, timeout=60)
+        if host in _pacers:
+            _pacers[host].wait()
         try:
             conn.request("GET", path, headers={"User-Agent": UA, "Accept": "application/json"})
             r = conn.getresponse()
             body = r.read()
             if r.status == 429 or r.status >= 500:
-                time.sleep(min(8, 0.5 * 2 ** attempt))
+                time.sleep(_retry_delay(r.getheader("Retry-After"), attempt))
                 continue
             if r.status == 404:
                 return None
@@ -82,21 +114,26 @@ def fetch_markets(starts):
 
 def fetch_buys(cid, start):
     """Taker BUYs inside [start, start+300): [[second, side, price], ...], highest price per second and side."""
-    best = {}
-    for off in range(0, MAX_OFFSET + 1, PAGE):
-        page = _get(DATA, f"/trades?market={cid}&takerOnly=true&side=BUY&limit={PAGE}&offset={off}"
-                          f"&start={start}&end={start + ROUND}")
-        if not page:
-            break
-        for t in page:
+    # /v2/trades ignores start/end when it is queried by condition, so the window is applied here.
+    # Pages run from newest to oldest: once one reaches back past the start, the rest is pre-round.
+    base = f"/v2/trades?condition={cid}&taker_only=true&side=BUY&limit={PAGE}"
+    best, cursor = {}, None
+    while True:
+        # the cursor only holds a position, so the filters are sent again with every page
+        page = _get(DATA, base + (f"&cursor={urllib.parse.quote(cursor, safe='')}" if cursor else ""))
+        if page is None:
+            raise RuntimeError(f"HTTP 404 from https://{DATA}/v2/trades")
+        rows = page["data"] or []
+        for t in rows:
             sec = int(t["timestamp"]) - start
-            if t.get("side") != "BUY" or not 0 <= sec < ROUND:
+            side = SIDES.get(t.get("outcome"))
+            if t.get("side") != "BUY" or side is None or not 0 <= sec < ROUND:
                 continue
-            side = UP if t.get("outcome") == "Up" else DOWN
             price = float(t["price"])
             if price > best.get((sec, side), 0):
                 best[(sec, side)] = price
-        if len(page) < PAGE:
+        cursor = (page.get("pagination") or {}).get("next_cursor")
+        if not cursor or (rows and int(rows[-1]["timestamp"]) < start):
             break
     return [[sec, side, round(p, 6)] for (sec, side), p in sorted(best.items())]
 

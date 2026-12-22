@@ -4,6 +4,8 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.parse
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -12,7 +14,8 @@ import chainlink  # noqa: E402
 import engine  # noqa: E402
 import odds  # noqa: E402
 
-S = 1789876800  # a round start
+S = 1789876800  # a round start, 2026-09-20 04:00 UTC: 0.07 fee
+S_NEW = 1795219200  # 2026-11-21 00:00 UTC, the first round at 0.05
 
 
 def stream(rows):
@@ -71,6 +74,18 @@ class Engine(unittest.TestCase):
         self.assertAlmostEqual(t["fee"], round(shares * 0.07 * 0.89 * 0.11, 4))
         self.assertAlmostEqual(t["pnl"], round(shares - 10 - shares * 0.07 * 0.89 * 0.11, 4))
 
+    def test_fee_rate_changes_on_2026_11_20_at_2359_utc(self):
+        self.assertEqual(engine.fee_rate(S), 0.07)
+        self.assertEqual(engine.fee_rate(S_NEW - 300), 0.07)  # the 23:55 round
+        self.assertEqual(engine.fee_rate(S_NEW), 0.05)
+
+    def test_new_rounds_are_charged_the_new_rate(self):
+        st = stream([(S_NEW + i, v, 2000) for i, v in enumerate(flat_then(30))])
+        c = chainlink.Chainlink(["x"], [(S_NEW, S_NEW + 300)], {"twap60": st, "price": st})
+        rounds = {S_NEW: {"winner": "Up", "fee": True, "buys": [[210, 0, 0.88]]}}
+        t = engine.run({}, c, rounds, [S_NEW])["trades"][0]
+        self.assertAlmostEqual(t["fee"], round(10 / 0.89 * 0.05 * 0.89 * 0.11, 4))
+
     def test_down_side_needs_btc_below_strike(self):
         p = {"prob_min": 0.8, "prob_max": 0.95, "move_min": 20, "elapsed_min": 0, "elapsed_max": 299}
         buys = [[100, 1, 0.9]]  # a Down print at 0.90: Down is the favorite
@@ -112,6 +127,56 @@ class Engine(unittest.TestCase):
     def test_settlement_check_uses_exact_twap(self):
         r = self.run_one({}, [], flat_then(5), winner="Up")
         self.assertEqual(r["settlement"], {"checked": 1, "agree": 1, "disagree": []})
+
+
+def trade(sec, outcome="Up", price=0.5, side="BUY"):
+    return {"timestamp": S + sec, "side": side, "outcome": outcome, "price": price}
+
+
+class FetchBuys(unittest.TestCase):
+    def fetch(self, pages):
+        """Serve `pages` (newest trade first, as the API does) and return (buys, queries sent)."""
+        queries = []
+
+        def get(host, path):
+            url = urllib.parse.urlsplit(path)
+            self.assertEqual((host, url.path), (odds.DATA, "/v2/trades"))
+            queries.append(dict(urllib.parse.parse_qsl(url.query)))
+            i = len(queries) - 1
+            return {"data": pages[i], "pagination": {"next_cursor": f"c+{i + 1}==" if i + 1 < len(pages) else None}}
+
+        with mock.patch.object(odds, "_get", get):
+            return odds.fetch_buys("0xabc", S), queries
+
+    def test_follows_the_cursor_and_repeats_the_filters(self):
+        # a short or empty page doesn't end the walk, only a missing cursor does
+        buys, queries = self.fetch([[trade(20)], [], [trade(10, "Down", 0.6)]])
+        self.assertEqual(buys, [[10, 1, 0.6], [20, 0, 0.5]])
+        filters = {"condition": "0xabc", "taker_only": "true", "side": "BUY", "limit": "1000"}
+        self.assertEqual(queries, [filters, {**filters, "cursor": "c+1=="}, {**filters, "cursor": "c+2=="}])
+
+    def test_keeps_the_highest_buy_per_second_inside_the_round(self):
+        buys, _ = self.fetch([[trade(300), trade(299, price=0.9), trade(5, price=0.4), trade(5, price=0.45),
+                               trade(5, price=0.8, side="SELL"), trade(4, outcome="?"), trade(0), trade(-1)]])
+        self.assertEqual(buys, [[0, 0, 0.5], [5, 0, 0.45], [299, 0, 0.9]])
+
+    def test_stops_once_a_page_reaches_back_before_the_round(self):
+        buys, queries = self.fetch([[trade(3), trade(-2)], [trade(-9)]])
+        self.assertEqual((buys, len(queries)), ([[3, 0, 0.5]], 1))
+
+    def test_requests_stay_under_the_documented_limit(self):
+        self.assertLess(10 / odds.MIN_GAP, 300)
+        clock = [100.0]
+        with mock.patch.object(odds.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(odds.time, "sleep") as sleep:
+            pacer = odds.Pacer(0.5)
+            for _ in range(3):
+                pacer.wait()
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.5, 1.0])
+
+    def test_retry_waits_as_long_as_the_server_asks(self):
+        self.assertEqual(odds._retry_delay("7", 0), 7)
+        self.assertEqual(odds._retry_delay(None, 2), 2)
 
 
 class Sample(unittest.TestCase):

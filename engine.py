@@ -9,13 +9,15 @@ and buys on the first one where all three conditions hold:
   3. time    the print is between elapsed_min and elapsed_max seconds into the round
 
 One trade per round at most. The fill is the print's price plus slippage ticks, and the
-fee is Polymarket's taker fee: shares x 0.07 x p x (1 - p). A winning share pays $1.
+fee is Polymarket's taker fee: shares x rate x p x (1 - p), where the rate depends on when
+the round started (see fee_rate). A winning share pays $1.
 """
 
 from decimal import Decimal
 
 ROUND = 300
-FEE_RATE = 0.07
+FEE_CHANGE = 1795219140  # 2026-11-20 23:59 UTC, https://docs.polymarket.com/changelog/predictions
+FEE_RATE_BEFORE, FEE_RATE = 0.07, 0.05
 MAX_ENTRY = 0.99
 UP, DOWN = 0, 1
 SIDES = ("Up", "Down")
@@ -57,6 +59,16 @@ def normalize(params):
     if p["stake"] <= 0:
         raise ValueError("stake must be positive")
     return p
+
+
+def fee_rate(start):
+    """Taker fee rate of the BTC 5-minute round that starts at this Unix second.
+
+    0.07 is what fills were charged on-chain in every round checked from 2026-05-15 up to the change,
+    which covers all of the Chainlink TWAP60 era (since 2026-08-14). Don't take the old rate from
+    Gamma's feeSchedule: for these past rounds it shows 0.01, which is not what was charged.
+    """
+    return FEE_RATE if start >= FEE_CHANGE else FEE_RATE_BEFORE
 
 
 def tick_size(price):
@@ -122,7 +134,7 @@ def run(params, chain, rounds, starts):
                 block = "tooExpensive"
                 continue
             shares = p["stake"] / fill
-            fee = shares * FEE_RATE * fill * (1 - fill) if odds["fee"] else 0.0
+            fee = shares * fee_rate(s) * fill * (1 - fill) if odds["fee"] else 0.0
             won = SIDES[side] == winner
             trade = {
                 "round": s, "ts": t, "elapsed": sec, "side": SIDES[side], "prob": price,
